@@ -4,7 +4,7 @@ process.stderr.setEncoding('utf8');
 const { getUserId, getUserTweets } = require('./lib/api');
 const { validateEnv } = require('./lib/auth');
 const { healQueryIds } = require('./lib/heal');
-const { downloadTweetImages, downloadTweetVideos } = require('./lib/media');
+const { downloadTweetImages, downloadTweetVideos, downloadQuoteMedia } = require('./lib/media');
 const { ghaEndGroup, ghaError, ghaGroup, log, timer } = require('./lib/log');
 
 // ─── Main ─────────────────────────────────────────────────────────────────────
@@ -41,6 +41,7 @@ async function getLatestTweets(username, maxTweets = 8) {
             log(`  [${i}]`, 'ARTICLE',
                 `time=${t.time} | video=${t.hasVideo} | videoId=${t.videoId || 'none'} | ` +
                 `images=${t.images.length} | reply=${t.isReply} | replyTo=${t.replyToHandle || 'none'} | parentId=${t.inReplyToStatusId || 'none'} | ` +
+                `quote=${t.quote ? `id=${t.quote.tweetId || 'none'} imgs=${t.quote.images.length} video=${t.quote.hasVideo}` : 'none'} | ` +
                 `text="${t.text.substring(0, 80).replace(/\n/g, ' ')}..."`
             );
         });
@@ -59,9 +60,13 @@ async function getLatestTweets(username, maxTweets = 8) {
         // Step 4: Download videos for ALL tweets that have videos
         await downloadTweetVideos(scrapeResult);
 
+        // Step 5: Download media belonging to quoted tweets (quote tweets)
+        await downloadQuoteMedia(scrapeResult);
+
         // Clean up videoUrl from output (bot.py doesn't need it)
         for (const tweet of scrapeResult) {
             delete tweet.videoUrl;
+            if (tweet.quote) delete tweet.quote.videoUrl;
         }
 
         // ── Summary ──────────────────────────────────────────────────────────

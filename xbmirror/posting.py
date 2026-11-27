@@ -6,7 +6,7 @@ import re
 from atproto import client_utils, models
 from PIL import Image
 
-from .config import BSKY_HANDLE
+from .config import BSKY_HANDLE, USE_QUOTED_MEDIA
 from .dedup import find_parent_post, is_already_posted
 from .embeds import build_link_card, fetch_og
 from .images import compress_image_if_needed
@@ -111,6 +111,13 @@ def process_tweet(client, tweet_data, tweet_index, total_tweets, last_posted_ref
                 for _rf in [f"tweet_video_{tweet_index}_raw.mp4", f"tweet_audio_{tweet_index}_raw.mp4"]:
                     if os.path.exists(_rf):
                         os.remove(_rf)
+                for _qimg_idx in range(len(tweet_data.get('quote', {}).get('images', []) or [])):
+                    _qf = f"tweet_quote_img_{tweet_index}_{_qimg_idx}.jpg"
+                    if os.path.exists(_qf):
+                        os.remove(_qf)
+                _qvf = f"tweet_quote_video_{tweet_index}.mp4"
+                if os.path.exists(_qvf):
+                    os.remove(_qvf)
                 return False, "parent_not_found", None
 
     try:
@@ -121,10 +128,11 @@ def process_tweet(client, tweet_data, tweet_index, total_tweets, last_posted_ref
         aspect_ratios = []
         final_alt_text = "Full tweet text posted"
 
-        # ── Image priority ────────────────────────────────────────────
+        # ── Media priority ────────────────────────────────────────────
         # 1. Video file (highest priority for pickup summon videos)
         # 2. Tweet images (including video thumbnails for non-pickup videos)
-        # 3. No media → text-only post (with OG link card when the text has a URL)
+        # 3. Quoted tweet's video / images (quote tweets with no media of their own)
+        # 4. No media → text-only post (with OG link card when the text has a URL)
         video_path = tweet_data.get('videoPath')
 
         # Find images for this tweet (scraper saves as tweet_img_{tweetIdx}_{imgIdx}.jpg)
@@ -134,6 +142,16 @@ def process_tweet(client, tweet_data, tweet_index, total_tweets, last_posted_ref
             if os.path.exists(filename):
                 tweet_images_on_disk.append(filename)
 
+        # Quoted tweet media
+        quote = (tweet_data.get('quote') or {}) if USE_QUOTED_MEDIA else {}
+        quote_image_urls = quote.get('images', []) or []
+        quote_images_on_disk = []
+        for img_idx in range(len(quote_image_urls)):
+            filename = f"tweet_quote_img_{tweet_index}_{img_idx}.jpg"
+            if os.path.exists(filename):
+                quote_images_on_disk.append(filename)
+        quote_video_path = tweet_data.get('quoteVideoPath') if USE_QUOTED_MEDIA else None
+
         # ── Video file takes priority over everything ─────────────────
         video_data = None
         if video_path and os.path.exists(video_path):
@@ -142,8 +160,16 @@ def process_tweet(client, tweet_data, tweet_index, total_tweets, last_posted_ref
             with open(video_path, 'rb') as f:
                 video_data = f.read()
 
+        # Quoted video only when the outer tweet has no video of its own
+        quote_video_data = None
+        if not video_data and quote_video_path and os.path.exists(quote_video_path):
+            quote_size_kb = os.path.getsize(quote_video_path) / 1024
+            log("[VIDEO]", "MAIN", f"Quoted video file found: {quote_video_path} ({quote_size_kb:.1f} KB) — will post as video")
+            with open(quote_video_path, 'rb') as f:
+                quote_video_data = f.read()
+
         is_pickup_summon = 'pickup summon' in post_text.lower() or 'servant tactics' in post_text.lower()
-        log("[INFO]", "MAIN", f"is_pickup_summon={is_pickup_summon} | has_video={has_video} | video_data={'yes' if video_data else 'no'}")
+        log("[INFO]", "MAIN", f"is_pickup_summon={is_pickup_summon} | has_video={has_video} | video_data={'yes' if video_data else 'no'} | quote_media={'yes' if (quote_video_data or quote_images_on_disk) else 'no'}")
 
         if video_data:
             # Pickup summon video — post as video
@@ -154,6 +180,22 @@ def process_tweet(client, tweet_data, tweet_index, total_tweets, last_posted_ref
             # This includes both regular image posts and video posts (where the thumbnail is captured)
             log("[IMG]", "MAIN", f"Using {len(tweet_images_on_disk)} tweet image(s) (including video thumbnails if present)")
             for filename in tweet_images_on_disk:
+                with Image.open(filename) as img:
+                    w, h = img.size
+                    aspect_ratios.append({"width": w, "height": h})
+                with open(filename, 'rb') as f:
+                    img_bytes = f.read()
+                img_bytes = compress_image_if_needed(img_bytes)
+                images_to_upload.append(img_bytes)
+
+        elif quote_video_data:
+            # Quote tweet with a video and no media of its own — post the quoted video
+            pass
+
+        elif quote_images_on_disk:
+            # Quote tweet with images and no media of its own — post the quoted images
+            log("[IMG]", "MAIN", f"Using {len(quote_images_on_disk)} quoted tweet image(s)")
+            for filename in quote_images_on_disk:
                 with Image.open(filename) as img:
                     w, h = img.size
                     aspect_ratios.append({"width": w, "height": h})
@@ -227,6 +269,28 @@ def process_tweet(client, tweet_data, tweet_index, total_tweets, last_posted_ref
                 send_kwargs = dict(
                     text=post_text_with_facets,
                     video=video_data,
+                    video_alt=final_alt_text,
+                )
+                if video_aspect_ratio:
+                    send_kwargs['video_aspect_ratio'] = video_aspect_ratio
+                if reply_ref:
+                    send_kwargs['reply_to'] = reply_ref
+                client.send_video(**send_kwargs)
+            elif quote_video_data:
+                quote_size_kb = len(quote_video_data) / 1024
+                video_aspect_ratio = None
+                vw = quote.get('videoWidth')
+                vh = quote.get('videoHeight')
+                if vw and vh:
+                    video_aspect_ratio = {"width": vw, "height": vh}
+                    log("[DIMS]", "MAIN", f"Quoted video dimensions: {vw}x{vh}")
+                else:
+                    log("[WARN]", "MAIN", "No quoted video dimensions in scraper output — posting without aspect ratio")
+
+                log("[SEND]", "MAIN", f"Posting to Bluesky with quoted video ({quote_size_kb:.1f} KB)...")
+                send_kwargs = dict(
+                    text=post_text_with_facets,
+                    video=quote_video_data,
                     video_alt=final_alt_text,
                 )
                 if video_aspect_ratio:
@@ -325,6 +389,19 @@ def process_tweet(client, tweet_data, tweet_index, total_tweets, last_posted_ref
             if os.path.exists(raw_file):
                 os.remove(raw_file)
                 cleanup_count += 1
+
+        # Quoted tweet media (quote tweets)
+        _quote_img_count = len((tweet_data.get('quote') or {}).get('images', []) or [])
+        for img_idx in range(_quote_img_count):
+            quote_img_file = f"tweet_quote_img_{tweet_index}_{img_idx}.jpg"
+            if os.path.exists(quote_img_file):
+                os.remove(quote_img_file)
+                cleanup_count += 1
+
+        quote_video_file = f"tweet_quote_video_{tweet_index}.mp4"
+        if os.path.exists(quote_video_file):
+            os.remove(quote_video_file)
+            cleanup_count += 1
 
         if cleanup_count > 0:
             log("[CLEANUP]", "MAIN", f"Cleaned up {cleanup_count} temporary file(s) for tweet {tweet_index}")

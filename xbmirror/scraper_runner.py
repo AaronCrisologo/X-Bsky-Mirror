@@ -2,7 +2,7 @@ import subprocess
 import json
 import os
 
-from .config import FETCH_TIMEOUT
+from .config import FETCH_TIMEOUT, USE_QUOTED_MEDIA
 from .log import gha_group, gha_end_group, gha_error, log, make_timer
 
 
@@ -13,6 +13,7 @@ def get_latest_tweet_data():
         my_env = os.environ.copy()
         my_env["PYTHONIOENCODING"] = "utf-8"
         my_env["PYTHONUTF8"] = "1"
+        my_env["XBMIRROR_QUOTE_MEDIA"] = "1" if USE_QUOTED_MEDIA else "0"
 
         log("[START]", "SCRAPER", "Spawning node scraper.js...")
 
@@ -57,7 +58,12 @@ def get_latest_tweet_data():
         tweets = data.get('tweets', [])
         log("[OK]", "SCRAPER", f"Received {len(tweets)} tweet(s)")
         for i, tw in enumerate(tweets):
-            log("[OK]", "SCRAPER", f"  Tweet {i}: text_len={len(tw.get('text',''))} images={len(tw.get('images',[]))} hasVideo={tw.get('hasVideo',False)} videoPath={tw.get('videoPath','(none)')} time={tw.get('time','?')} isReply={tw.get('isReply',False)} replyTo={tw.get('replyToHandle','none')}")
+            quote = tw.get('quote')
+            quote_desc = 'none'
+            if quote:
+                quote_desc = (f"id={quote.get('tweetId') or 'none'} images={len(quote.get('images', []))} "
+                              f"hasVideo={quote.get('hasVideo', False)} videoPath={tw.get('quoteVideoPath', '(none)')}")
+            log("[OK]", "SCRAPER", f"  Tweet {i}: text_len={len(tw.get('text',''))} images={len(tw.get('images',[]))} hasVideo={tw.get('hasVideo',False)} videoPath={tw.get('videoPath','(none)')} quote={quote_desc} time={tw.get('time','?')} isReply={tw.get('isReply',False)} replyTo={tw.get('replyToHandle','none')}")
         gha_end_group()
         return data
 
