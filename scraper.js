@@ -41,7 +41,7 @@ async function getLatestTweets(username, maxTweets = 8) {
             log(`  [${i}]`, 'ARTICLE',
                 `time=${t.time} | video=${t.hasVideo} | videoId=${t.videoId || 'none'} | ` +
                 `images=${t.images.length} | reply=${t.isReply} | replyTo=${t.replyToHandle || 'none'} | parentId=${t.inReplyToStatusId || 'none'} | ` +
-                `quote=${t.quote ? `id=${t.quote.tweetId || 'none'} imgs=${t.quote.images.length} video=${t.quote.hasVideo}` : 'none'} | ` +
+                `quote=${t.quote ? `id=${t.quote.tweetId || 'none'} imgs=${t.quote.images.length} video=${t.quote.hasVideo}` : 'none'} | isQuoteStatus=${t.isQuoteStatus} | ` +
                 `text="${t.text.substring(0, 80).replace(/\n/g, ' ')}..."`
             );
         });
