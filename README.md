@@ -14,6 +14,7 @@ A lightweight scraper + bot that fetches tweets via X's internal GraphQL API, do
 - **Deduplicates** — checks the last 16 Bluesky posts. URLs are kept (canonicalized) so different links don't collide, and posts older than the tweet itself are ignored and recurring identical tweets each mirror once
 - **Thread support** — parses `TimelineTimelineModule` entries (Twitter's thread container), deduplicates by tweet ID, and threads follow-up replies under the main post
 - **Reply threading** — no state file: the `last_posted_ref` fast-path is used only when `inReplyToStatusId` matches the `tweetId` just posted; otherwise the parent post is located by text match against recent Bluesky posts, using the parent tweet's text from the same scrape when available
+- **Quote embedding** — quote tweets attach the mirrored parent post as a real Bluesky quote located by text-matching the quoted tweet against the last *N* Bluesky posts. Falls back to the quoted tweet's media when no parent is found (Both behaiviour can be manually toggled)
 - **Rich formatting** — builds link facets for URLs and hashtags, attaches OpenGraph link cards for text-only posts
 - **Image compression** — quality reduction → resize to stay under Bluesky's 1.9 MB blob limit and link-card thumbs are capped at ~900 KB as it has a stricter limit
 - **Link cards** — text-only posts attach an OpenGraph card for the first URL in the text
@@ -27,8 +28,8 @@ A lightweight scraper + bot that fetches tweets via X's internal GraphQL API, do
 |-----------|------|
 | **`scraper.js`** | Entry point — validates env, heals query IDs, fetches tweets via GraphQL, downloads media, outputs structured JSON to stdout |
 | **`lib/`** | Node modules — `api.js` (GraphQL calls), `auth.js` (cookie validation), `config.js` (query IDs, bearer token), `heal.js` (query ID refresh), `http.js` (HTTPS helpers), `media.js` (image/video downloads), `log.js` (GitHub Actions logging) |
-| **`bot.py`** | Entry point — spawns the scraper, then for each tweet: checks dedup, detects replies, compresses images, posts to Bluesky (images/video/text + link card), cleans up temp files |
-| **`xbmirror/`** | Python package — `config.py` (env vars), `posting.py` (tweet → Bluesky post logic), `dedup.py` (duplicate detection + parent lookup), `embeds.py` (OpenGraph link cards), `images.py` (compression), `scraper_runner.py` (subprocess bridge), `log.py` (logging helpers) |
+| **`bot.py`** | Entry point — spawns the scraper, then for each tweet: checks dedup, detects replies/quotes, compresses images, posts to Bluesky (images/video/text + quote embed or link card), cleans up temp files |
+| **`xbmirror/`** | Python package — `config.py` (env vars, target account, feature flags), `posting.py` (tweet → Bluesky post logic), `dedup.py` (duplicate detection + parent/quote lookup), `embeds.py` (OpenGraph link cards), `images.py` (compression), `scraper_runner.py` (subprocess bridge), `log.py` (logging helpers) |
 
 ### Pipeline
 
@@ -48,9 +49,10 @@ bot.py (Python)
   │   ├─ skip if older than 6 hours
   │   ├─ skip if duplicate (last 16 posts, normalized)
   │   ├─ if reply: verified fast-path or text-match parent lookup → thread under it
+  │   ├─ if quote: text-match quoted tweet vs last N posts → attach as quote embed
   │   ├─ compress images / prepare video
   │   ├─ build rich text (URL facets, hashtags)
-  │   ├─ post to Bluesky (video > images > text+link card)
+  │   ├─ post to Bluesky (video > images > text + quote embed / link card)
   │   └─ cleanup temp files
   └─ summary
 ```
@@ -61,7 +63,8 @@ bot.py (Python)
 
 - **Processing order**: Tweets are sorted by timestamp (oldest → newest) — the scraper's array is not strictly chronological (parents can appear before replies even when posted earlier)
 - **Age filter**: Tweets older than 6 hours are skipped
-- **Media priority**: Video file > tweet images (including video thumbnails); no media → text-only post (with link card when the text has a URL)
+- **Media priority**: Video file > tweet images (including video thumbnails) > quoted media > text-only post. Text-only posts attach a real quote embed when the quoted parent was found, else a link card when the text has a URL
+- **Quote matching**: the quoted tweet is matched by **body text** against the last `QUOTE_FIND_BSKY_PARENT[1]` posts
 - **Dedup normalization**: ellipsis (`...`) and extra whitespace are stripped before comparison, but URLs are kept canonicalized so truncated reposts are still caught while different links stay distinguishable
 - **Auto-heal priority**: `X_QUERY_ID_*` env vars → twitter-openapi remote fetch → x.com bundle scrape → hardcoded fallback
 - **Query ID self-healing**: If Twitter rotates GraphQL query IDs, the scraper fetches fresh ones from [twitter-openapi](https://github.com/fa0311/twitter-openapi) (~1s) or scrapes them from x.com JS bundles before making API calls
@@ -98,9 +101,9 @@ You need two cookies from an authenticated X/Twitter session:
    | `BSKY_USER` | Bluesky handle (e.g. `yourname.bsky.social`) | Your Bluesky login identifier |
    | `BSKY_PASSWORD` | Bluesky app password | Create at [bsky.app/settings/app-passwords](https://bsky.app/settings/app-passwords) |
 
-3. **Edit the target account** in `scraper.js` (last line):
-   ```js
-   getLatestTweets('YOUR_TARGET_HANDLE', 8);  // change handle & max tweets
+3. **Edit the target account** in `xbmirror/config.py`:
+   ```python
+   TARGET_ACCOUNT = ("YOUR_TARGET_HANDLE", 8)  # (handle without @, max tweets)
    ```
 4. **Enable Actions** on your fork: Actions tab → "I understand my workflows, go ahead and enable them"
 5. **Trigger it** via cron-job.org (see [Scheduling](#scheduling)) or manually: Actions tab → "X-Bsky-Mirror Bot" → "Run workflow"
@@ -109,22 +112,19 @@ You need two cookies from an authenticated X/Twitter session:
 
 ## ⚙️ Configuration
 
-### Target account (`scraper.js`)
+### Target account & feature flags (`xbmirror/config.py`)
 
-```javascript
-// Last line of scraper.js
-getLatestTweets('[X_Account_Handle]', 8);  // username, maxTweets
+```python
+TARGET_ACCOUNT = ("FateGO_USA", 8)          # (handle without @, max tweets per run)
+QUOTE_FIND_BSKY_PARENT = (True, 30)         # (enabled, num_posts) — quote as real Bluesky quote
+USE_QUOTED_MEDIA = True                     # fall back to the quoted tweet's image/video
 ```
-
-| Parameter | Description | Default |
-|-----------|-------------|---------|
-| `username` | X/Twitter handle (without @) | `'FateGO_USA'` |
-| `maxTweets` | Maximum tweets to fetch per run | `8` |
-
-### Python (`xbmirror/config.py`)
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `TARGET_ACCOUNT` | `("FateGO_USA", 8)` | `(handle, num_tweets)` — target X account (no `@`) and max tweets. Passed to Node via `XBMIRROR_TARGET_HANDLE` / `XBMIRROR_TWEET_COUNT` |
+| `QUOTE_FIND_BSKY_PARENT` | `(True, 30)` | `(enabled, num_posts)` — when enabled, quote tweets attach the mirrored parent as a real Bluesky quote, text-matched against the last `num_posts` posts |
+| `USE_QUOTED_MEDIA` | `True` | When no quote embed is attached, post the quoted tweet's image/video instead of a link card |
 | `FETCH_TIMEOUT` | `180` | Max seconds to wait for the Node scraper subprocess |
 | `SIMULATION_MODE` | `False` | Set to `True` to test the full pipeline without X cookies (uses hardcoded sample tweet) |
 
@@ -252,6 +252,7 @@ The scraper outputs a single JSON object to **stdout**:
 | `No tweets found` | Account may be private, suspended, or handle changed |
 | `Post failed at API level` | Bluesky rate limit or invalid app password — check error in logs |
 | `Parent post not found` | Reply skipped — the parent tweet wasn't in this scrape or its Bluesky post is older than 16 posts |
+| Quote falls back to media/card | No mirrored parent found in the last `QUOTE_FIND_BSKY_PARENT[1]` posts — the quoted tweet was never mirrored or is older than the window; increase the depth or check `[QUOTE]` logs |
 | Scraper timeout | Increase `FETCH_TIMEOUT` in `xbmirror/config.py` |
 
 ### Debugging Tips
