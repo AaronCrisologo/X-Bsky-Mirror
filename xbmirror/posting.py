@@ -6,8 +6,8 @@ import re
 from atproto import client_utils, models
 from PIL import Image
 
-from .config import BSKY_HANDLE, USE_QUOTED_MEDIA
-from .dedup import find_parent_post, is_already_posted
+from .config import BSKY_HANDLE, QUOTE_FIND_BSKY_PARENT, USE_QUOTED_MEDIA
+from .dedup import find_parent_post, find_quoted_post, is_already_posted
 from .embeds import build_link_card, fetch_og
 from .images import compress_image_if_needed
 from .log import gha_error, gha_notice, gha_warning, log
@@ -64,6 +64,21 @@ def process_tweet(client, tweet_data, tweet_index, total_tweets, last_posted_ref
         return False, "duplicate", None
 
     log("[NEW]", "MAIN", f"New content detected for tweet {tweet_index+1} — processing post")
+
+    # Quote handling: if this is a quote tweet, try to find the quoted tweet's
+    # mirrored copy on Bluesky (last 30 posts) so we can attach it as a real
+    # quote embed instead of reusing the quoted tweet's media / a link card.
+    quote_ref = None
+    quote_data = tweet_data.get('quote') or {}
+    if QUOTE_FIND_BSKY_PARENT and tweet_data.get('isQuoteStatus') and quote_data.get('tweetId'):
+        quote_hint = quote_data.get('text', '')
+        if quote_hint:
+            q_uri, q_cid = find_quoted_post(client, quote_hint)
+            if q_uri and q_cid:
+                quote_ref = (q_uri, q_cid)
+                log("[OK]", "QUOTE", f"Found quoted post on Bluesky — will quote: {q_uri}")
+            else:
+                log("[WARN]", "QUOTE", "Quoted post not found in last 30 posts — falling back to quoted media / link card")
 
     # Reply detection: look up parent post for threading
     reply_ref = None
@@ -142,15 +157,17 @@ def process_tweet(client, tweet_data, tweet_index, total_tweets, last_posted_ref
             if os.path.exists(filename):
                 tweet_images_on_disk.append(filename)
 
-        # Quoted tweet media
-        quote = (tweet_data.get('quote') or {}) if USE_QUOTED_MEDIA else {}
+        # Quoted tweet media — only used as a fallback when we could NOT attach
+        # a real quote embed (quote_ref is None).
+        use_quote_media = USE_QUOTED_MEDIA and not quote_ref
+        quote = quote_data if use_quote_media else {}
         quote_image_urls = quote.get('images', []) or []
         quote_images_on_disk = []
         for img_idx in range(len(quote_image_urls)):
             filename = f"tweet_quote_img_{tweet_index}_{img_idx}.jpg"
             if os.path.exists(filename):
                 quote_images_on_disk.append(filename)
-        quote_video_path = tweet_data.get('quoteVideoPath') if USE_QUOTED_MEDIA else None
+        quote_video_path = tweet_data.get('quoteVideoPath') if use_quote_media else None
 
         # ── Video file takes priority over everything ─────────────────
         video_data = None
@@ -310,29 +327,36 @@ def process_tweet(client, tweet_data, tweet_index, total_tweets, last_posted_ref
                     send_kwargs['reply_to'] = reply_ref
                 client.send_images(**send_kwargs)
             else:
-                # Text-only post — try to attach a link card for the first URL
-                link_embed = None
-                url_match = URL_PATTERN.search(display_text)
-                if url_match:
-                    first_url = url_match.group()
-                    # Strip truncation artifacts before building the card URL
-                    first_url = first_url.replace('...', '').replace('…', '')
-                    if not first_url.startswith('http'):
-                        first_url = f'https://{first_url}'
-                    # Strip trailing punctuation that crept in
-                    first_url = first_url.rstrip('.,!?)')
-                    log("[LINK]", "MAIN", f"Text-only post — fetching OG data for {first_url}")
-                    og = fetch_og(first_url)
-                    if og:
-                        log("[OK]", "MAIN", f"OG found: {og.get('og:title', '')[:60]}")
-                        link_embed = build_link_card(client, first_url, og)
-                    else:
-                        log("[WARN]", "MAIN", "No OG data found — posting without embed")
+                # Text-only post — prefer a real quote embed (record) when the
+                # quoted tweet was found on Bluesky; otherwise a link card.
+                embed = None
+                if quote_ref:
+                    embed = models.AppBskyEmbedRecord.Main(
+                        record=models.ComAtprotoRepoStrongRef.Main(uri=quote_ref[0], cid=quote_ref[1])
+                    )
+                    log("[QUOTE]", "MAIN", "Attaching quoted post as record embed")
                 else:
-                    log("[INFO]", "MAIN", "No URL in text — posting without embed")
+                    url_match = URL_PATTERN.search(display_text)
+                    if url_match:
+                        first_url = url_match.group()
+                        # Strip truncation artifacts before building the card URL
+                        first_url = first_url.replace('...', '').replace('…', '')
+                        if not first_url.startswith('http'):
+                            first_url = f'https://{first_url}'
+                        # Strip trailing punctuation that crept in
+                        first_url = first_url.rstrip('.,!?)')
+                        log("[LINK]", "MAIN", f"Text-only post — fetching OG data for {first_url}")
+                        og = fetch_og(first_url)
+                        if og:
+                            log("[OK]", "MAIN", f"OG found: {og.get('og:title', '')[:60]}")
+                            embed = build_link_card(client, first_url, og)
+                        else:
+                            log("[WARN]", "MAIN", "No OG data found — posting without embed")
+                    else:
+                        log("[INFO]", "MAIN", "No URL in text — posting without embed")
 
-                log("[SEND]", "MAIN", f"Posting text-only to Bluesky{'  (with link card)' if link_embed else ''}")
-                send_kwargs = dict(text=post_text_with_facets, embed=link_embed)
+                log("[SEND]", "MAIN", f"Posting text-only to Bluesky{'  (with embed)' if embed else ''}")
+                send_kwargs = dict(text=post_text_with_facets, embed=embed)
                 if reply_ref:
                     send_kwargs['reply_to'] = reply_ref
                 client.send_post(**send_kwargs)

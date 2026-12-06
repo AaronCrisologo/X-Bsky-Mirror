@@ -147,18 +147,18 @@ def is_already_posted(client, new_text, tweet_time=None):
     return False
 
 
-# === Find parent post for reply threading ===
-def find_parent_post(client, parent_text_hint):
+# === Find a previously-mirrored post by text (reply threading / quoting) ===
+def _find_post_by_text(client, text_hint, limit, search_tag):
     """
-    Search recent Bluesky posts for one matching the parent tweet text.
-    Returns (uri, cid) or (None, None) if not found.
-    Stateless — uses text matching against the last 16 posts (with replies).
+    Search the most recent `limit` Bluesky posts for one whose text matches
+    `text_hint` (a previously-mirrored tweet's text). Returns (uri, cid) or
+    (None, None). Stateless — re-fetches the feed on every call.
     """
     try:
-        log("[LOOKUP]", "REPLY", f"Searching for parent post matching text hint...")
-        response = client.get_author_feed(actor=BSKY_HANDLE, limit=16, filter='posts_with_replies')
+        log("[LOOKUP]", search_tag, f"Searching last {limit} Bluesky posts for a text match...")
+        response = client.get_author_feed(actor=BSKY_HANDLE, limit=limit, filter='posts_with_replies')
 
-        normalized_hint = _normalize_for_dedup(parent_text_hint.strip().lower())
+        normalized_hint = _normalize_for_dedup(text_hint.strip().lower())
         hint_body = _body_without_urls(normalized_hint)
         hint_urls = _extract_urls(normalized_hint)
 
@@ -169,12 +169,30 @@ def find_parent_post(client, parent_text_hint):
             existing_urls = _facet_urls(view) or _extract_urls(existing_text)
 
             if _texts_match(hint_body, hint_urls, existing_body, existing_urls):
-                log("[OK]", "REPLY", f"Match found on post #{i+1} — {view.post.uri}")
+                log("[OK]", search_tag, f"Match found on post #{i+1} — {view.post.uri}")
                 return view.post.uri, view.post.cid
 
-        log("[WARN]", "REPLY", "No matching parent post found in last 16 posts")
+        log("[WARN]", search_tag, f"No matching post found in last {limit} posts")
         return None, None
 
     except Exception as e:
-        log("[WARN]", "REPLY", f"Could not search for parent post: {e}")
+        log("[WARN]", search_tag, f"Could not search for post: {e}")
         return None, None
+
+
+def find_parent_post(client, parent_text_hint):
+    """
+    Search recent Bluesky posts for one matching the parent tweet text.
+    Returns (uri, cid) or (None, None) if not found.
+    Stateless — uses text matching against the last 16 posts (with replies).
+    """
+    return _find_post_by_text(client, parent_text_hint, 16, "REPLY")
+
+
+def find_quoted_post(client, quote_text_hint):
+    """
+    Search recent Bluesky posts for the mirrored copy of a quoted tweet so the
+    new post can quote it. Returns (uri, cid) or (None, None) if not found.
+    Stateless — uses text matching against the last 30 posts (with replies).
+    """
+    return _find_post_by_text(client, quote_text_hint, 30, "QUOTE")

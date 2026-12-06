@@ -8,4 +8,6 @@ FETCH_TIMEOUT = 180  # Max seconds to wait for scraper (increased for multiple t
 
 SIMULATION_MODE = False  # Set to True to test without running X scraper
 
+QUOTE_FIND_BSKY_PARENT = True # Quote tweets attach the mirrored parent post as a real Bluesky quote text-matched against the last 30 posts
+
 USE_QUOTED_MEDIA = True # Quote tweet with no media posted using the QUOTED tweet's image/video instead of a link card
