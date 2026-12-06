@@ -98,14 +98,40 @@ def _record_created_at(view):
     return getattr(record, 'created_at', None) or getattr(record, 'createdAt', None)
 
 
+def _bodies_match(new_body, existing_body):
+    """Body-only comparison: exact match, or first-100-chars when the body is
+    longer than 50 chars. Ignores URLs."""
+    if new_body == existing_body:
+        return True
+    if len(new_body) > 50 and new_body[:100] == existing_body[:100]:
+        return True
+    return False
+
+
+def _bodies_match_lenient(new_body, existing_body):
+    """Quote-path body match. Like _bodies_match but also accepts a prefix
+    relationship for long bodies, so a mirrored post that was truncated at the
+    300-byte limit or had a link/hashtag appended still matches its source.
+    URLs are already stripped from both bodies before this is called."""
+    if _bodies_match(new_body, existing_body):
+        return True
+    if len(new_body) > 50 or len(existing_body) > 50:
+        shorter, longer = (
+            (new_body, existing_body)
+            if len(new_body) <= len(existing_body)
+            else (existing_body, new_body)
+        )
+        if len(shorter) >= 50 and longer.startswith(shorter):
+            return True
+    return False
+
+
 def _texts_match(new_body, new_urls, existing_body, existing_urls):
     """Exact body match, or first-100-chars partial match — but only counts as a
     duplicate when the URLs also agree."""
-    if new_body == existing_body:
-        return _urls_match(new_urls, existing_urls)
-    if len(new_body) > 50 and new_body[:100] == existing_body[:100]:
-        return _urls_match(new_urls, existing_urls)
-    return False
+    if not _bodies_match(new_body, existing_body):
+        return False
+    return _urls_match(new_urls, existing_urls)
 
 
 def is_already_posted(client, new_text, tweet_time=None):
@@ -148,11 +174,15 @@ def is_already_posted(client, new_text, tweet_time=None):
 
 
 # === Find a previously-mirrored post by text (reply threading / quoting) ===
-def _find_post_by_text(client, text_hint, limit, search_tag):
+def _find_post_by_text(client, text_hint, limit, search_tag, require_url_match=True):
     """
     Search the most recent `limit` Bluesky posts for one whose text matches
     `text_hint` (a previously-mirrored tweet's text). Returns (uri, cid) or
     (None, None). Stateless — re-fetches the feed on every call.
+
+    When `require_url_match` is False, matches on body text alone (ignoring
+    URLs) — used for quote lookup, where the quoted tweet's mirrored copy can
+    carry links/hashtags the hint lost (e.g. stripped t.co links).
     """
     try:
         log("[LOOKUP]", search_tag, f"Searching last {limit} Bluesky posts for a text match...")
@@ -168,7 +198,17 @@ def _find_post_by_text(client, text_hint, limit, search_tag):
             # Prefer full facet hrefs; fall back to (possibly truncated) text URLs
             existing_urls = _facet_urls(view) or _extract_urls(existing_text)
 
-            if _texts_match(hint_body, hint_urls, existing_body, existing_urls):
+            if require_url_match:
+                matched = _texts_match(hint_body, hint_urls, existing_body, existing_urls)
+            elif len(hint_body) > 50:
+                # Quote path: ignore URLs only for long, distinctive bodies (the
+                # hint's t.co link is often stripped). Short bodies like
+                # "more info ➡️" are too generic to match without URL agreement.
+                matched = _bodies_match_lenient(hint_body, existing_body)
+            else:
+                matched = _texts_match(hint_body, hint_urls, existing_body, existing_urls)
+
+            if matched:
                 log("[OK]", search_tag, f"Match found on post #{i+1} — {view.post.uri}")
                 return view.post.uri, view.post.cid
 
@@ -193,6 +233,6 @@ def find_quoted_post(client, quote_text_hint):
     """
     Search recent Bluesky posts for the mirrored copy of a quoted tweet so the
     new post can quote it. Returns (uri, cid) or (None, None) if not found.
-    Stateless — uses text matching against the last 30 posts (with replies).
+    Stateless — matches on body text (URLs ignored) against the last 30 posts.
     """
-    return _find_post_by_text(client, quote_text_hint, 30, "QUOTE")
+    return _find_post_by_text(client, quote_text_hint, 30, "QUOTE", require_url_match=False)
