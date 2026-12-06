@@ -90,4 +90,14 @@ async function getLatestTweets(username, maxTweets = 8) {
     }
 }
 
-getLatestTweets('FateGO_USA', 8);
+// Target account and count come from xbmirror/config.py via env (set by
+// scraper_runner.py) and both must be provided.
+const targetHandle = process.env.XBMIRROR_TARGET_HANDLE;
+const tweetCount = parseInt(process.env.XBMIRROR_TWEET_COUNT, 10);
+
+if (!targetHandle || !tweetCount) {
+    ghaError('XBMIRROR_TARGET_HANDLE and XBMIRROR_TWEET_COUNT must be set');
+    process.exit(1);
+}
+
+getLatestTweets(targetHandle, tweetCount);

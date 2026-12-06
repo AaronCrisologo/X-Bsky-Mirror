@@ -2,7 +2,7 @@ import subprocess
 import json
 import os
 
-from .config import FETCH_TIMEOUT, USE_QUOTED_MEDIA
+from .config import FETCH_TIMEOUT, TARGET_ACCOUNT, USE_QUOTED_MEDIA
 from .log import gha_group, gha_end_group, gha_error, log, make_timer
 
 
@@ -14,6 +14,9 @@ def get_latest_tweet_data():
         my_env["PYTHONIOENCODING"] = "utf-8"
         my_env["PYTHONUTF8"] = "1"
         my_env["XBMIRROR_QUOTE_MEDIA"] = "1" if USE_QUOTED_MEDIA else "0"
+        target_handle, tweet_count = TARGET_ACCOUNT
+        my_env["XBMIRROR_TARGET_HANDLE"] = str(target_handle)
+        my_env["XBMIRROR_TWEET_COUNT"] = str(tweet_count)
 
         log("[START]", "SCRAPER", "Spawning node scraper.js...")
 

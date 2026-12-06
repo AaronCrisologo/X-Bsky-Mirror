@@ -15,3 +15,6 @@ QUOTE_FIND_BSKY_PARENT = (True, 30)
 
 # Quote tweet with no media posted using the QUOTED tweet's image/video instead of a link card
 USE_QUOTED_MEDIA = True
+
+# (handle, num_tweets): target X account to mirror (handle without @) and max tweets to fetch per run
+TARGET_ACCOUNT = ("FateGO_USA", 8)
