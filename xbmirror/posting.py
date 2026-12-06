@@ -70,15 +70,16 @@ def process_tweet(client, tweet_data, tweet_index, total_tweets, last_posted_ref
     # quote embed instead of reusing the quoted tweet's media / a link card.
     quote_ref = None
     quote_data = tweet_data.get('quote') or {}
-    if QUOTE_FIND_BSKY_PARENT and tweet_data.get('isQuoteStatus') and quote_data.get('tweetId'):
+    quote_find_enabled, quote_lookup_depth = QUOTE_FIND_BSKY_PARENT
+    if quote_find_enabled and tweet_data.get('isQuoteStatus') and quote_data.get('tweetId'):
         quote_hint = quote_data.get('text', '')
         if quote_hint:
-            q_uri, q_cid = find_quoted_post(client, quote_hint)
+            q_uri, q_cid = find_quoted_post(client, quote_hint, quote_lookup_depth)
             if q_uri and q_cid:
                 quote_ref = (q_uri, q_cid)
                 log("[OK]", "QUOTE", f"Found quoted post on Bluesky — will quote: {q_uri}")
             else:
-                log("[WARN]", "QUOTE", "Quoted post not found in last 30 posts — falling back to quoted media / link card")
+                log("[WARN]", "QUOTE", f"Quoted post not found in last {quote_lookup_depth} posts — falling back to quoted media / link card")
 
     # Reply detection: look up parent post for threading
     reply_ref = None

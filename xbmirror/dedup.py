@@ -229,10 +229,11 @@ def find_parent_post(client, parent_text_hint):
     return _find_post_by_text(client, parent_text_hint, 16, "REPLY")
 
 
-def find_quoted_post(client, quote_text_hint):
+def find_quoted_post(client, quote_text_hint, limit=30):
     """
     Search recent Bluesky posts for the mirrored copy of a quoted tweet so the
     new post can quote it. Returns (uri, cid) or (None, None) if not found.
-    Stateless — matches on body text (URLs ignored) against the last 30 posts.
+    Stateless — matches on body text (URLs ignored for long bodies) against the
+    last `limit` posts.
     """
-    return _find_post_by_text(client, quote_text_hint, 30, "QUOTE", require_url_match=False)
+    return _find_post_by_text(client, quote_text_hint, limit, "QUOTE", require_url_match=False)
